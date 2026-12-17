@@ -21,7 +21,7 @@ Node + Express + PostgreSQL. No requiere compilar nada.
 6. En **Settings > Networking** genera un dominio público. Ese es el enlace para tus clientes.
 7. Entra con tu correo y revisa horarios y cupos en **Ajustes**.
 
-`ADMIN_PASSWORD` solo se usa la primera vez. Después, cambia la contraseña en **Mi cuenta** y borra la variable.
+Cuando confirmes que puedes entrar, borra la variable `ADMIN_PASSWORD`. Si olvidas la contraseña, agrégala otra vez con un valor nuevo y vuelve a desplegar: la app la aplica al arrancar.
 Activa las copias de seguridad de la base si tu plan de Railway las incluye.
 
 ## Reglas

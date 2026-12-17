@@ -25,6 +25,7 @@ CREATE TABLE IF NOT EXISTS users (
 CREATE TABLE IF NOT EXISTS sessions (
   token_hash text PRIMARY KEY, user_id int NOT NULL REFERENCES users ON DELETE CASCADE,
   expires_at timestamptz NOT NULL);
+ALTER TABLE users ADD COLUMN IF NOT EXISTS env_mark text;
 CREATE TABLE IF NOT EXISTS settings (id int PRIMARY KEY CHECK (id = 1), data jsonb NOT NULL);
 CREATE TABLE IF NOT EXISTS bookings (
   id serial PRIMARY KEY, user_id int NOT NULL REFERENCES users ON DELETE CASCADE,
@@ -76,6 +77,38 @@ export async function tx(pool, fn) {
   }
 }
 
+/**
+ * Aplica ADMIN_EMAIL y ADMIN_PASSWORD solo cuando su valor cambió desde la última vez.
+ * Así sirven para corregir o recuperar el acceso, y un reinicio no pisa la
+ * contraseña que el administrador haya cambiado en "Mi cuenta".
+ */
+async function syncAdmin(c, rawEmail, password) {
+  const email = (rawEmail ?? '').trim().toLowerCase();
+  const { rows } = await c.query(`SELECT id, env_mark FROM users WHERE role = 'admin' ORDER BY id LIMIT 1`);
+  const current = rows[0];
+  if (current && !password) return; // variable borrada: se mantiene la cuenta
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || (password ?? '').length < 8) {
+    const msg = 'ADMIN_EMAIL debe ser un correo real y ADMIN_PASSWORD tener 8 caracteres o más.';
+    if (!current) throw new Error(msg);
+    console.warn(`${msg} No se cambió la cuenta del administrador.`);
+    return;
+  }
+  const secret = `${email}\n${password}`;
+  if (current?.env_mark && await checkPassword(secret, current.env_mark)) return;
+  const values = [email, await hashPassword(password), await hashPassword(secret)];
+  // Si ese correo ya se había registrado como cliente, esa cuenta pasa a ser la del administrador.
+  const same = (await c.query('SELECT id FROM users WHERE email = $1', [email])).rows[0];
+  const id = same?.id ?? current?.id;
+  if (id) {
+    await c.query(`UPDATE users SET email=$1, pass_hash=$2, env_mark=$3, role='admin', active=true WHERE id=$4`, [...values, id]);
+    await c.query(`DELETE FROM users WHERE role='admin' AND id<>$1`, [id]);
+    await c.query('DELETE FROM sessions WHERE user_id=$1', [id]);
+  } else {
+    await c.query(`INSERT INTO users (name,email,pass_hash,env_mark,role) VALUES ('Administrador',$1,$2,$3,'admin')`, values);
+  }
+  console.log('Cuenta del administrador actualizada desde las variables.');
+}
+
 /** Crea tablas, ajustes, biblioteca y administrador. Se puede repetir sin duplicar. */
 export async function migrate(pool, { adminEmail, adminPassword } = {}) {
   await tx(pool, async (c) => {
@@ -91,14 +124,7 @@ export async function migrate(pool, { adminEmail, adminPassword } = {}) {
          FROM jsonb_to_recordset($1::jsonb) AS x(code text,name text,category text,muscles text,
            equipment text,role text,sets text,reps text,rpe text,rest text) ORDER BY code`, [seed]);
     }
-    const admin = await c.query(`SELECT 1 FROM users WHERE role = 'admin' LIMIT 1`);
-    if (!admin.rows.length) {
-      if (!adminEmail || (adminPassword ?? '').length < 8)
-        throw new Error('Define ADMIN_EMAIL y ADMIN_PASSWORD (mínimo 8 caracteres) para crear al administrador.');
-      await c.query(
-        `INSERT INTO users (name,email,pass_hash,role) VALUES ('Administrador',$1,$2,'admin')`,
-        [adminEmail.trim().toLowerCase(), await hashPassword(adminPassword)]);
-    }
+    await syncAdmin(c, adminEmail, adminPassword);
     await c.query('DELETE FROM sessions WHERE expires_at < now()');
   });
 }

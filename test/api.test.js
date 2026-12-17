@@ -132,3 +132,24 @@ test('ajustes: más cupos, media hora y código de registro', opt, async () => {
   assert.equal((await client()('POST', '/signup', { name: 'c', email: 'c@x.cl', phone: '912345678', password: 'secreta123' })).status, 400);
   assert.equal((await ana('GET', '/availability')).capacity, 2);
 });
+test('variables del administrador: corrigen el acceso sin pisar cambios posteriores', opt, async () => {
+  const login = (email, password) => client()('POST', '/login', { email, password }).then((r) => r.status);
+  const good = { adminEmail: 'Vale@x.cl', adminPassword: 'clave-nueva-1' };
+  // Estado real: administrador creado con textos de ejemplo por la versión anterior.
+  await pool.query(`UPDATE users SET email='el correo con que entrará', env_mark=NULL WHERE role='admin'`);
+  await migrate(pool, { adminEmail: 'el correo con que entrará', adminPassword: 'una contraseña de 8' });
+  await migrate(pool, good);
+  assert.equal(await login('vale@x.cl', 'clave-nueva-1'), 200);
+  assert.equal((await adm('GET', '/admin/agenda')).status, 401); // sesión anterior cerrada
+  // Cambia su contraseña en la app y el servidor se reinicia: se respeta.
+  const v = client();
+  await v('POST', '/login', { email: 'vale@x.cl', password: 'clave-nueva-1' });
+  assert.equal((await v('POST', '/password', { current: 'clave-nueva-1', next: 'mi-clave-propia' })).status, 200);
+  await migrate(pool, good);
+  await migrate(pool, {});
+  assert.equal(await login('vale@x.cl', 'mi-clave-propia'), 200);
+  // El correo ya existía como cliente: pasa a administrador, queda uno solo.
+  await migrate(pool, { adminEmail: 'dani@x.cl', adminPassword: 'clave-nueva-2' });
+  assert.equal(await login('dani@x.cl', 'clave-nueva-2'), 200);
+  assert.deepEqual((await pool.query(`SELECT email FROM users WHERE role='admin'`)).rows, [{ email: 'dani@x.cl' }]);
+});
